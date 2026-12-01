@@ -1,6 +1,6 @@
 # legenda — architecture
 
-Last checked against: `ac790db` on 2026-11-26
+Last checked against: `1e0d518` on 2026-12-01
 
 ## Purpose and boundaries
 
@@ -147,7 +147,7 @@ Two axe rules are off, each for a real fault in the UI as it is, named where it 
 
 ```bash
 bun install --frozen-lockfile
-bun run test            # typecheck + the whole suite (174 tests) + the browser run (7 tests), about 11s
+bun run test            # typecheck + the whole suite (183 tests) + the browser run (8 tests), about 25s
 bun run test:fast       # the same without the browser run
 bun run test:browser    # every page and one flow in a browser: screenshots, axe, console errors
 scripts/evidence.sh /tmp/legenda-evidence   # the same run, and one screenshot per page in that folder
