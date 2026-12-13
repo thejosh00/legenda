@@ -29,14 +29,27 @@ export function callerForToken(db: Database, token: string): Caller | undefined 
   return row === null ? undefined : {actor: row.actor};
 }
 
-export function listTokens(db: Database): Array<{actor: string; created: string; prefix: string}> {
-  const rows = db.query('SELECT token, actor, created FROM tokens ORDER BY created').all() as Array<{token: string; actor: string; created: string}>;
-  return rows.map(row => ({actor: row.actor, created: row.created, prefix: `${row.token.slice(0, 8)}…`}));
+/** Who holds a token and since when — never the token itself, not even a prefix. */
+export function listTokens(db: Database): Array<{actor: string; created: string}> {
+  return db.query('SELECT actor, created FROM tokens ORDER BY created, actor').all() as Array<{actor: string; created: string}>;
 }
 
-export function revokeTokens(db: Database, actor: string): number {
-  return db.query('DELETE FROM tokens WHERE actor = ?').run(actor).changes;
+/**
+ * Stop an actor's tokens working, at once: every request looks its token up afresh.
+ * Revoking `you` also ends every browser session, since each was minted from a `you`
+ * token and is not tied to which one.
+ */
+export function revokeTokens(db: Database, actor: string): {tokens: number; sessions: number} {
+  return db.transaction(() => {
+    const tokens = db.query('DELETE FROM tokens WHERE actor = ?').run(actor).changes;
+    const sessions = actor === 'you' ? db.query('DELETE FROM sessions').run().changes : 0;
+    return {tokens, sessions};
+  })();
 }
+
+/** A browser session ends this long after it was created, however much it is used. */
+export const SESSION_LIFETIME_DAYS = 30;
+export const SESSION_LIFETIME_SECONDS = SESSION_LIFETIME_DAYS * 24 * 60 * 60;
 
 export function createSession(db: Database, now: string): string {
   const id = newSecret();
@@ -44,9 +57,11 @@ export function createSession(db: Database, now: string): string {
   return id;
 }
 
-export function callerForSession(db: Database, session: string): Caller | undefined {
-  const row = db.query('SELECT id FROM sessions WHERE id = ?').get(session);
-  return row === null ? undefined : {actor: 'you'};
+export function callerForSession(db: Database, session: string, now: string): Caller | undefined {
+  const row = db.query('SELECT created FROM sessions WHERE id = ?').get(session) as {created: string} | null;
+  if (row === null) return undefined;
+  const age = (Date.parse(now) - Date.parse(row.created)) / 1000;
+  return Number.isNaN(age) || age >= SESSION_LIFETIME_SECONDS ? undefined : {actor: 'you'};
 }
 
 export function endSession(db: Database, session: string): void {

@@ -46,14 +46,14 @@ export interface Instance {
 
 export const T0 = '2026-09-12T15:00:00Z';
 
-export async function startInstance(options: {now?: string; settings?: Record<string, string>} = {}): Promise<Instance> {
+export async function startInstance(options: {now?: string; settings?: Record<string, string>; recheckMs?: number} = {}): Promise<Instance> {
   const dir = mkdtempSync(join(tmpdir(), 'legenda-test-'));
   const db = openDatabase(join(dir, DB_FILE));
   for (const [key, value] of Object.entries(options.settings ?? {})) setSetting(db, key, value);
   const clock = {now: options.now ?? T0};
   const web = new FakeWeb();
   const log: string[] = [];
-  const server = startServer({db, port: 0, hostname: '127.0.0.1', dataDir: dir, now: () => clock.now, fetcher: web.fetcher, log: line => log.push(line)});
+  const server = startServer({db, port: 0, hostname: '127.0.0.1', dataDir: dir, now: () => clock.now, fetcher: web.fetcher, log: line => log.push(line), ...(options.recheckMs === undefined ? {} : {recheckMs: options.recheckMs})});
   const tokens: Record<string, string> = {};
   const token = (actor: string) => (tokens[actor] ??= createToken(db, actor, clock.now));
   token('you');

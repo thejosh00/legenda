@@ -8,7 +8,7 @@ import type {Database} from 'bun:sqlite';
 import type {Server} from 'bun';
 import {AppError, EXIT_NOT_FOUND, EXIT_USAGE} from '../core/errors.ts';
 import {nowIso} from '../core/time.ts';
-import {callerForSession, callerForToken, createSession, endSession, type Caller} from '../db/auth.ts';
+import {callerForSession, callerForToken, createSession, endSession, SESSION_LIFETIME_SECONDS, type Caller} from '../db/auth.ts';
 import {Ctx, type AppDeps} from '../db/context.ts';
 import {EventHub, eventsSince, latestEventSeq} from '../db/events.ts';
 import {getSetting} from '../db/settings.ts';
@@ -21,6 +21,8 @@ import homepage from '../web/index.html';
 
 export const SESSION_COOKIE = 'legenda_session';
 const KEEPALIVE_MS = 20_000;
+/** How often an open event stream checks its caller still authenticates (revoked, or session expired). */
+export const RECHECK_MS = 30_000;
 
 export interface ServeOptions {
   db: Database;
@@ -36,6 +38,8 @@ export interface ServeOptions {
   background?: (deps: AppDeps) => () => void;
   /** Where failed API requests are reported. Off unless given. */
   log?: (line: string) => void;
+  /** How often an open event stream re-checks its caller; tests shorten it. Default RECHECK_MS. */
+  recheckMs?: number;
 }
 
 export interface RunningServer {
@@ -56,14 +60,14 @@ function cookie(request: Request, name: string): string | undefined {
   return undefined;
 }
 
-function callerOf(db: Database, request: Request): Caller | undefined {
+function callerOf(db: Database, request: Request, now: () => string): Caller | undefined {
   const auth = request.headers.get('authorization');
   if (auth !== null) {
     const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
     return match === null ? undefined : callerForToken(db, match[1]!.trim());
   }
   const session = cookie(request, SESSION_COOKIE);
-  return session === undefined ? undefined : callerForSession(db, session);
+  return session === undefined ? undefined : callerForSession(db, session, now());
 }
 
 const unauthorized = () =>
@@ -84,10 +88,11 @@ async function signIn(db: Database, request: Request, now: () => string): Promis
   if (caller === undefined) return errorResponse(new AppError('that token is not known here', EXIT_NOT_FOUND, {}, 403));
   if (caller.actor !== 'you') return errorResponse(new AppError('the web app is for you; sign in with a "you" token, not an agent token', EXIT_USAGE, {}, 403));
   const session = createSession(db, now());
-  return json({ok: true, actor: 'you'}, 200, {'set-cookie': sessionCookie(session, 60 * 60 * 24 * 365)});
+  return json({ok: true, actor: 'you'}, 200, {'set-cookie': sessionCookie(session, SESSION_LIFETIME_SECONDS)});
 }
 
-function eventStream(db: Database, hub: EventHub, request: Request): Response {
+/** `stillAllowed` is asked every `recheckMs`; once it says no, the stream says why and closes. */
+function eventStream(db: Database, hub: EventHub, request: Request, stillAllowed: () => boolean, recheckMs: number): Response {
   const encoder = new TextEncoder();
   const lastSeen = Number(request.headers.get('last-event-id') ?? new URL(request.url).searchParams.get('since') ?? NaN);
   let cleanup = () => {};
@@ -107,9 +112,20 @@ function eventStream(db: Database, hub: EventHub, request: Request): Response {
       }
       const unsubscribe = hub.subscribe(event => send(`id: ${event.seq}\nevent: change\ndata: ${JSON.stringify(event)}\n\n`));
       const keepalive = setInterval(() => send(': keepalive\n\n'), KEEPALIVE_MS);
+      const recheck = setInterval(() => {
+        if (stillAllowed()) return;
+        send('event: signed-out\ndata: {}\n\n');
+        cleanup();
+        try {
+          controller.close();
+        } catch {
+          // already closed by the client
+        }
+      }, recheckMs);
       cleanup = () => {
         unsubscribe();
         clearInterval(keepalive);
+        clearInterval(recheck);
       };
       request.signal.addEventListener('abort', () => cleanup());
     },
@@ -144,7 +160,7 @@ export function startServer(options: ServeOptions): RunningServer {
       '/': homepage,
       '/api/session': {
         GET: guard(request => {
-          const caller = callerOf(db, request);
+          const caller = callerOf(db, request, now);
           return caller === undefined ? unauthorized() : json({ok: true, actor: caller.actor});
         }),
         POST: guard(request => signIn(db, request, now)),
@@ -155,12 +171,12 @@ export function startServer(options: ServeOptions): RunningServer {
         }),
       },
       '/api/events': guard(request => {
-        if (callerOf(db, request) === undefined) return unauthorized();
+        if (callerOf(db, request, now) === undefined) return unauthorized();
         server.timeout(request, 0);
-        return eventStream(db, hub, request);
+        return eventStream(db, hub, request, () => callerOf(db, request, now) !== undefined, options.recheckMs ?? RECHECK_MS);
       }),
       '/api/*': guard(async request => {
-        const caller = callerOf(db, request);
+        const caller = callerOf(db, request, now);
         if (caller === undefined) return unauthorized();
         const url = new URL(request.url);
         const response = await handleApi(new Ctx(deps, caller.actor), request, url, options.log);

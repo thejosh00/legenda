@@ -207,6 +207,18 @@ LEGENDA_DIR=~/.legenda-curator legenda login --url http://127.0.0.1:7778 --token
 `legenda token` writes to the instance's database directly, so run it with the instance's own
 `LEGENDA_DIR`, never the curator's. `login` only talks to the server.
 
+If a token leaks, revoke it. Tokens never expire on their own; revoking works by actor and
+takes effect on the next request, and an open live-update stream closes within 30 seconds:
+
+```bash
+legenda token list                     # who holds a token and since when (never the tokens)
+legenda token revoke agent:curator     # then issue a new one and log the curator in again
+legenda token revoke you               # also signs every browser out
+```
+
+Only you can revoke: run from a shell whose token is an agent's, it exits `3`. Browser sessions
+last 30 days, then you sign in again with a `you` token.
+
 Your own commands keep using `~/.legenda`. The curator's commands use `~/.legenda-curator`
 because of how it is launched (below), not because the model has to remember a variable on
 each command. If it forgot one, it would act as you without anything saying so. Don't export
